@@ -44,6 +44,7 @@ const voiceBtn = $("voiceBtn");
 const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
 let recognition = null;
 let listening = false;
+let voiceBaseText = "";
 
 function currentLanguage() {
   return languageSelect ? languageSelect.value : "hi";
@@ -64,19 +65,22 @@ function initRecognition() {
 
   recognition.onstart = () => {
     listening = true;
+    voiceBaseText = $("message").value.trim();
     voiceBtn.classList.add("listening");
     voiceBtn.textContent = t("report.stop");
     setStatus(t("status.listening"));
   };
 
   recognition.onresult = (event) => {
+    // Build transcript from results; replace (don't append) so interim/repeated
+    // events don't produce "J Jan Jan 18 Jan 18 2022" duplication.
     const transcript = Array.from(event.results)
-      .map((result) => result[0].transcript)
+      .map((result) => result[0]?.transcript || "")
       .join(" ")
       .trim();
     if (!transcript) return;
     const box = $("message");
-    box.value = box.value.trim() ? `${box.value.trim()} ${transcript}` : transcript;
+    box.value = voiceBaseText ? `${voiceBaseText} ${transcript}` : transcript;
     setStatus(t("status.transcriptAdded"));
   };
 

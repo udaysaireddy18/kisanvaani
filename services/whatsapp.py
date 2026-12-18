@@ -15,6 +15,7 @@ import requests
 
 from config import (
     MEDIA_DIR,
+    OPENAI_API_KEY,
     WHATSAPP_ACCESS_TOKEN,
     WHATSAPP_API_BASE_URL,
     WHATSAPP_API_VERSION,
@@ -116,6 +117,84 @@ def download_media(media_id: str, media_type: str = "file") -> dict[str, Any]:
     except requests.RequestException as exc:
         logger.exception("WhatsApp download_media request error for media_id=%s", media_id)
         raise WhatsAppAPIError("download_media request failed") from exc
+
+
+def upload_media(file_path: str, mime_type: str = "audio/mpeg") -> str:
+    """Upload media to WhatsApp and return media ID."""
+    base = WHATSAPP_API_BASE_URL.rstrip("/")
+    url = f"{base}/{WHATSAPP_API_VERSION}/{WHATSAPP_PHONE_NUMBER_ID}/media"
+    try:
+        with open(file_path, "rb") as f:
+            resp = requests.post(
+                url,
+                headers={"Authorization": f"Bearer {WHATSAPP_ACCESS_TOKEN}"},
+                data={"messaging_product": "whatsapp", "type": mime_type},
+                files={"file": (Path(file_path).name, f, mime_type)},
+                timeout=REQUEST_TIMEOUT,
+            )
+        data = resp.json() if resp.content else {}
+        if not resp.ok or not data.get("id"):
+            logger.error("WhatsApp media upload failed: status=%s body=%s", resp.status_code, data)
+            raise WhatsAppAPIError(f"upload_media failed: {resp.status_code}")
+        return data["id"]
+    except requests.RequestException as exc:
+        logger.exception("WhatsApp upload_media failed for %s", file_path)
+        raise WhatsAppAPIError("upload_media request failed") from exc
+
+
+def synthesize_tts_audio(text: str, language: str = "hi") -> str | None:
+    """Generate a TTS mp3 file for a reply (best-effort). Returns file path or None."""
+    if not OPENAI_API_KEY or not text.strip():
+        return None
+    # Map app language to a voice instruction hint; OpenAI TTS auto-detects language well.
+    voice = "alloy"
+    try:
+        resp = requests.post(
+            "https://api.openai.com/v1/audio/speech",
+            headers={"Authorization": f"Bearer {OPENAI_API_KEY}", "Content-Type": "application/json"},
+            json={"model": "gpt-4o-mini-tts", "voice": voice, "input": text[:1000], "format": "mp3"},
+            timeout=30,
+        )
+        if not resp.ok:
+            logger.warning("TTS failed status=%s body=%s", resp.status_code, resp.text[:200])
+            return None
+        MEDIA_DIR.mkdir(parents=True, exist_ok=True)
+        out = MEDIA_DIR / f"tts_{abs(hash(text)) & 0xffffffff:x}.mp3"
+        out.write_bytes(resp.content)
+        return str(out)
+    except Exception:
+        logger.exception("TTS synthesis failed")
+        return None
+
+
+def send_voice_reply(to: str, text: str, language: str = "hi") -> bool:
+    """Best-effort: synthesize and send voice reply on WhatsApp. Returns True if sent."""
+    try:
+        path = synthesize_tts_audio(text, language=language)
+        if not path:
+            return False
+        media_id = upload_media(path, mime_type="audio/mpeg")
+        send_audio(to, media_id)
+        return True
+    except Exception:
+        logger.exception("Voice reply failed to=%s", to)
+        return False
+
+
+def send_audio(to: str, media_id: str) -> dict[str, Any]:
+    """Send a WhatsApp audio message by media ID."""
+    payload = {"messaging_product": "whatsapp", "to": to, "type": "audio", "audio": {"id": media_id}}
+    try:
+        resp = requests.post(_messages_url(), headers=_headers(), json=payload, timeout=REQUEST_TIMEOUT)
+        data = resp.json() if resp.content else {}
+        if not resp.ok:
+            logger.error("WhatsApp send_audio failed: status=%s body=%s", resp.status_code, data)
+            raise WhatsAppAPIError(f"send_audio failed: {resp.status_code}")
+        logger.info("WhatsApp audio sent to=%s", to)
+        return data
+    except requests.RequestException as exc:
+        logger.exception("WhatsApp send_audio request error for to=%s", to)
+        raise WhatsAppAPIError("send_audio request failed") from exc
 
 
 def _extension_for(media_type: str, mime_type: str) -> str:

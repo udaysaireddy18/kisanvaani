@@ -19,6 +19,16 @@ from db.session import session_scope
 from services.extractor import REQUIRED_FIELDS as EXTRACT_REQUIRED_FIELDS, extract_fields, merge_extraction
 from services.stt import STTError, transcribe_audio
 from services.whatsapp import WhatsAppAPIError, download_media, send_text
+from services.evidence import (
+    build_verification_summary,
+    check_weather_for_date,
+    classify_damage_from_photo,
+    compute_hashes,
+    extract_exif_metadata,
+    geocode_location,
+    is_duplicate_photo,
+    normalize_claim_date_for_api,
+)
 
 logger = logging.getLogger(__name__)
 REQUIRED_FIELDS = list(EXTRACT_REQUIRED_FIELDS)
@@ -191,7 +201,7 @@ def _handle_audio(message: dict[str, Any], phone: str, msg_id: str | None, raw_p
 
 
 def _handle_image(message: dict[str, Any], phone: str, msg_id: str | None, raw_payload: dict[str, Any]) -> None:
-    """Handle inbound image messages: download, attach to claim, update state."""
+    """Handle inbound image messages: download, attach to claim, run R2 evidence checks."""
     image_info = message.get("image") or {}
     media_id = str(image_info.get("id") or "").strip()
     caption = (image_info.get("caption") or "").strip()
@@ -205,22 +215,55 @@ def _handle_image(message: dict[str, Any], phone: str, msg_id: str | None, raw_p
         _safe_send(phone, "Photo download nahi ho saka. Kripya dobara photo bhejein.")
         return
 
+    file_path = downloaded["file_path"]
+    try:
+        data = Path(file_path).read_bytes()
+    except Exception:
+        data = b""
+    exif = extract_exif_metadata(data) if data else {"lat": None, "lon": None, "captured_at": None, "has_gps": False}
+    hashes = compute_hashes(data) if data else {"sha256": "", "ahash": ""}
+    classification = classify_damage_from_photo(data, file_path) if data else {"label": "unknown", "confidence": 0.0, "reason": "no image data", "method": "none"}
+
     extraction = extract_fields(caption) if caption else _empty_extraction()
     with session_scope() as session:
         claim = _get_or_create_open_claim(session, phone)
         logger.info("Incoming message logged phone=%s type=image claim_id=%s msg_id=%s", phone, claim.id, msg_id)
         _save_message(session, claim, phone, msg_id, "image", caption or media_id, None, raw_payload)
         first_photo = _count_photos(session, claim.id) == 0
+
+        # duplicate photo detection
+        existing = session.query(Media.sha256, Media.ahash, Media.id).filter(Media.media_type == "image").all()
+        existing_rows = [{"sha256": r[0], "ahash": r[1], "id": r[2]} for r in existing]
+        is_dup, dup_reason = is_duplicate_photo(hashes["sha256"], hashes["ahash"], existing_rows)
+        dup_of = next((r["id"] for r in existing_rows if r.get("sha256") == hashes["sha256"]), None)
+
         session.add(Media(
             claim_id=claim.id, media_type="image", whatsapp_media_id=media_id,
-            file_path=downloaded["file_path"], mime_type=downloaded.get("mime_type"),
+            file_path=file_path, mime_type=downloaded.get("mime_type"),
+            sha256=hashes.get("sha256"), ahash=hashes.get("ahash"),
+            exif_captured_at=exif.get("captured_at"),
+            gps_lat=exif.get("lat"), gps_lon=exif.get("lon"),
+            damage_label=classification.get("label"), damage_confidence=classification.get("confidence"),
+            damage_reason=classification.get("reason"),
+            is_duplicate=1 if is_dup else 0, duplicate_of_media_id=dup_of,
         ))
         session.flush()  # Make the photo visible to _next_reply's photo count.
         if first_photo:
             record_claim_event(claim, "Photos uploaded", ClaimStatus.COLLECTING.value)
+        if exif.get("has_gps"):
+            record_claim_event(claim, "Photo geo-tag captured", claim.status.value)
+        if is_dup:
+            record_claim_event(claim, f"Duplicate photo flagged: {dup_reason}", claim.status.value)
+        record_claim_event(claim, f"Damage photo classified: {classification.get('label','unknown')}", claim.status.value)
+
+        # weather + duplicate-claim verification (best effort)
+        _refresh_claim_verification(session, claim)
+
         if caption:
             _apply_extraction(claim, extraction)
         reply = _next_reply(session, claim)
+        if is_dup:
+            reply.insert(0, f"Warning: possible duplicate photo detected ({dup_reason}). Please send a different photo if available.")
         session.add_all(_outbound_messages(claim, phone, reply))
         claim_id = claim.id
     _send_replies(phone, reply)
@@ -274,6 +317,43 @@ def record_claim_event(claim: Claim, label: str, status: str | None = None) -> N
     status_value = status or (claim.status.value if hasattr(claim.status, "value") else str(claim.status))
     session.add(ClaimEvent(claim_id=claim.id, status=status_value, label=label))
     logger.info("Claim event claim_id=%s status=%s label=%s", claim.id, status_value, label)
+
+
+def _refresh_claim_verification(session: Any, claim: Claim) -> None:
+    """Best-effort R2 verification for WhatsApp flow (weather + duplicate claim)."""
+    photos = session.query(Media).filter(Media.claim_id == claim.id, Media.media_type == "image").all()
+    lat = lon = None
+    for m in photos:
+        if lat is None and m.gps_lat is not None and m.gps_lon is not None:
+            lat, lon = m.gps_lat, m.gps_lon
+    claim_date_api = normalize_claim_date_for_api(claim.incident_date)
+    if claim_date_api and lat is None and claim.village:
+        geo = geocode_location(claim.village)
+        if geo and geo.get("lat") is not None:
+            lat, lon = geo.get("lat"), geo.get("lon")
+    if claim_date_api and lat is not None and lon is not None:
+        weather = check_weather_for_date(float(lat), float(lon), claim_date_api)
+        weather["location_name"] = claim.village
+        claim.weather_json = weather
+    # duplicate claim detection
+    dup_ids = []
+    if claim.crop and claim.incident_date and claim.village:
+        q = session.query(Claim.id).filter(
+            Claim.id != claim.id,
+            Claim.farmer_phone == claim.farmer_phone,
+            Claim.crop == claim.crop,
+            Claim.damage_type == claim.damage_type,
+            Claim.incident_date == claim.incident_date,
+            Claim.village == claim.village,
+        ).all()
+        dup_ids = [r[0] for r in q]
+    claim.duplicate_claim_ids = dup_ids
+    photo_rows = [{
+        "has_gps": bool(m.gps_lat is not None and m.gps_lon is not None),
+        "captured_at": m.exif_captured_at,
+        "damage_label": m.damage_label,
+    } for m in photos]
+    claim.verification_json = build_verification_summary(photo_rows, claim.weather_json, dup_ids)
 
 
 def _apply_extraction(claim: Claim, extraction: dict[str, Any]) -> None:
@@ -350,13 +430,20 @@ def _outbound_messages(claim: Claim, phone: str, replies: list[str]) -> list[Mes
                     msg_type="text", content=text) for text in replies]
 
 
-def _send_replies(phone: str, replies: list[str]) -> None:
-    """Send reply messages over WhatsApp, logging failures."""
-    for text in replies:
+def _send_replies(phone: str, replies: list[str], language: str = "hi") -> None:
+    """Send reply messages over WhatsApp; also send voice for the main question (R1)."""
+    for i, text in enumerate(replies):
         try:
             send_text(phone, text)
         except Exception:
             logger.exception("Failed sending reply phone=%s", phone)
+        # R1: ask missing fields back by voice (best-effort).
+        if i == 0:
+            try:
+                from services.whatsapp import send_voice_reply
+                send_voice_reply(phone, text, language=language)
+            except Exception:
+                logger.exception("Voice reply failed phone=%s", phone)
 
 
 def _safe_send(phone: str, text: str) -> None:

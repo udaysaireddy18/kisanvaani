@@ -29,6 +29,7 @@ from services.web_api import (
     mark_pdf_generated,
     process_web_photo,
     process_web_text,
+    refresh_claim_verification,
     update_claim_details,
 )
 
@@ -107,6 +108,19 @@ def api_export_claims_csv() -> Response | tuple[dict, int]:
         return jsonify({"error": "Failed to export claims"}), 500
 
 
+@app.get("/api/claims/<claim_id>/verify")
+def api_claim_verify(claim_id: str) -> tuple[dict, int]:
+    """Run/refresh R2 evidence verification for a claim."""
+    try:
+        result = refresh_claim_verification(claim_id)
+        if not result:
+            return jsonify({"error": "Claim not found"}), 404
+        return jsonify(result), 200
+    except Exception:
+        logger.exception("Verification failed claim_id=%s", claim_id)
+        return jsonify({"error": "Failed to verify claim"}), 500
+
+
 @app.get("/api/claims/<claim_id>")
 def api_claim_detail(claim_id: str) -> tuple[dict, int]:
     """Get one claim by ID."""
@@ -183,13 +197,15 @@ def api_web_photo() -> tuple[dict, int]:
 def api_generate_pdf(claim_id: str) -> tuple[dict, int]:
     """Generate a claim PDF from web/operator UI."""
     try:
+        # Refresh verification before generating the packet.
+        refresh_claim_verification(claim_id)
         with session_scope() as session:
             claim = session.get(Claim, claim_id)
             if not claim:
                 return jsonify({"error": "Claim not found"}), 404
             photos = session.query(Media).filter(Media.claim_id == claim.id, Media.media_type == "image").all()
-            if claim.missing_fields or len(photos) < 1:
-                return jsonify({"error": "Claim must have all fields and at least 1 photo"}), 400
+            if claim.missing_fields or len(photos) < 3:
+                return jsonify({"error": "Claim must have all fields and at least 3 geo-tagged photos"}), 400
             pdf_path = generate_claim_pdf(claim, [m.file_path for m in photos])
 
         updated = mark_pdf_generated(claim_id, pdf_path)

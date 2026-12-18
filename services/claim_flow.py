@@ -16,12 +16,12 @@ from sqlalchemy.orm import object_session
 
 from db.models import Claim, ClaimEvent, ClaimStatus, Media, Message, MessageDirection
 from db.session import session_scope
-from services.extractor import extract_fields, merge_extraction
+from services.extractor import REQUIRED_FIELDS as EXTRACT_REQUIRED_FIELDS, extract_fields, merge_extraction
 from services.stt import STTError, transcribe_audio
 from services.whatsapp import WhatsAppAPIError, download_media, send_text
 
 logger = logging.getLogger(__name__)
-REQUIRED_FIELDS = ["crop", "damage", "village", "date"]
+REQUIRED_FIELDS = list(EXTRACT_REQUIRED_FIELDS)
 MAX_FOLLOWUPS = 2
 
 # Bot replies by language. Web users pick a language; WhatsApp stays on Hindi
@@ -32,7 +32,8 @@ REPLIES: dict[str, dict[str, str]] = {
         "ask_damage": "फसल को क्या नुकसान हुआ? (जैसे: बारिश, सूखा, कीड़े, आग)",
         "ask_village": "आपका गाँव/ग्राम का नाम क्या है?",
         "ask_date": "फसल कब खराब हुई? तारीख बताइए (DD/MM/YYYY).",
-        "need_all": "कृपया पूरी जानकारी भेजें: फसल, नुकसान का प्रकार, गाँव और तारीख (DD/MM/YYYY).",
+        "ask_area": "क्षतिग्रस्त क्षेत्र कितना है? (उदाहरण: 2 एकड़, 1.5 हेक्टेयर)",
+        "need_all": "कृपया पूरी जानकारी भेजें: फसल, नुकसान का प्रकार, गाँव, तारीख (DD/MM/YYYY) और क्षेत्र (जैसे 2 एकड़)।",
         "ask_photo": "धन्यवाद। कृपया 1-3 नुकसान की फ़ोटो भेजें।",
         "ready": "आपका क्लेम तैयार है। क्लेम ID: {claim_id}. ऑपरेटर PDF तैयार करेगा।",
         "details_saved_need_photo": "विवरण सहेजे गए। कृपया 1-3 नुकसान की फ़ोटो अपलोड करें।",
@@ -44,10 +45,11 @@ REPLIES: dict[str, dict[str, str]] = {
         "ask_damage": "What kind of damage happened? (e.g. rain, drought, pests, fire)",
         "ask_village": "What is your village name?",
         "ask_date": "When did the damage happen? Please give the date (DD/MM/YYYY).",
-        "need_all": "Please send all details: crop, damage type, village, and date (DD/MM/YYYY).",
-        "ask_photo": "Thank you. Please upload 1-3 photos of the damage.",
+        "ask_area": "How much area was affected? (e.g. 2 acre, 1.5 hectare)",
+        "need_all": "Please send all details: crop, damage type, village, date (DD/MM/YYYY), and affected area (e.g. 2 acre).",
+        "ask_photo": "Thank you. Please upload at least 3 geo-tagged, time-stamped damage photos (GPS on).",
         "ready": "Your claim is ready. Claim ID: {claim_id}. The operator will generate the PDF.",
-        "details_saved_need_photo": "Details saved. Please upload 1-3 photos of the damage.",
+        "details_saved_need_photo": "Details saved. Please upload at least 3 geo-tagged, time-stamped damage photos (GPS on).",
         "details_saved_ready": "Details saved. Your claim is ready. Claim ID: {claim_id}.",
         "unsupported": "Please send text, a voice note, or a photo so we can create your claim.",
     },
@@ -56,7 +58,8 @@ REPLIES: dict[str, dict[str, str]] = {
         "ask_damage": "పంటకు ఏమైంది? (ఉదా: వర్షం, కరువు, కీటకాలు, అగ్ని)",
         "ask_village": "మీ గ్రామం పేరు ఏమిటి?",
         "ask_date": "నష్టం ఎప్పుడు జరిగింది? తేదీ చెప్పండి (DD/MM/YYYY).",
-        "need_all": "దయచేసి అన్ని వివరాలు పంపండి: పంట, నష్టం రకం, గ్రామం, తేదీ (DD/MM/YYYY).",
+        "ask_area": "ఎంత విస్ీర్పం నష్టం పరిగింది? (ಉదారణ: 2 ఎకరాలు, 1.5 హేకర్)",
+        "need_all": "దయచేసి అన్ని వివరాలు పంపండి: పంట, నష్టం రకం, గ్రామం, తేదీ (DD/MM/YYYY), ప్రభావిత విస్ీరా (ಉదా: 2 ఎకరాలు).",
         "ask_photo": "ధన్యవాదాలు. దయచేసి నష్టం యొక్క 1-3 ఫోటోలు అప్\u200dలోడ్ చేయండి.",
         "ready": "మీ క్లెయిమ్ సిద్ధంగా ఉంది. క్లెయిమ్ ID: {claim_id}. ఆపరేటర్ PDF ని రూపొందిస్తారు.",
         "details_saved_need_photo": "వివరాలు భద్రపరచబడ్డాయి. దయచేసి నష్టం యొక్క 1-3 ఫోటోలు అప్\u200dలోడ్ చేయండి.",
@@ -68,7 +71,8 @@ REPLIES: dict[str, dict[str, str]] = {
         "ask_damage": "பயிருக்கு என்ன சேதம் ஏற்பட்டது? (உது: மழை, வறட்சி, பூச்சிகள், தீ)",
         "ask_village": "உங்கள் கிராமம் பெயர் என்ன?",
         "ask_date": "சேதம் எப்போது நடந்தது? தேதி கூறுங்கள் (DD/MM/YYYY).",
-        "need_all": "தயவுசெய்து அனைத்து விவரங்களையும் அனுப்புங்கள்: பயிர், சேத வகை, கிராமம், தேதி (DD/MM/YYYY).",
+        "ask_area": "எவ்வளவு பரியள୞ சேதம்சடுந்தரு? (எ.தா: 2 ஏக்கர், 1.5 சேக்டேர்)",
+        "need_all": "தயவுசெய்து அனைத்து விவரங்களையு அனுப்புங்கள்: பயிர், சேத வகை, கிராமம், தேதி (DD/MM/YYYY), பாதிக்கப்பட்ட பரியள୞ (எ.தா: 2 ஏக்கர்).",
         "ask_photo": "நன்றி. சேதத்தின் 1-3 படங்களை பதிவேற்றம் செய்யுங்கள்.",
         "ready": "உங்கள் க்ளெயிம் தயாராக உள்ளது. க்ளெயிம் ID: {claim_id}. ஆபரேட்டர் PDF ஐ உருவாக்குவார்.",
         "details_saved_need_photo": "விவரங்கள் சேமிக்கப்பட்டன. சேதத்தின் 1-3 படங்களை பதிவேற்றம் செய்யுங்கள்.",
@@ -80,7 +84,8 @@ REPLIES: dict[str, dict[str, str]] = {
         "ask_damage": "ফসলের কী ক্ষতি হয়েছে? (উদা: বৃষ্টি, খরা, কীটপতঙ্গ, আগুন)",
         "ask_village": "আপনার গ্রামের নাম কী?",
         "ask_date": "ক্ষতি কখন হয়েছে? তারিখ বলুন (DD/MM/YYYY).",
-        "need_all": "অনুগ্রহ করে সব তথ্য পাঠান: ফসল, ক্ষতির ধরন, গ্রাম এবং তারিখ (DD/MM/YYYY).",
+        "ask_area": "কত এলাকা ক্ষतिগ्रस्त হযেছे? (জেমন: 2 এकর, 1.5 हेक्टर)",
+        "need_all": "অনুগ্রহ করে সব তথ্য পাঠান: ফসল, ক্ষतिর ধরন, গ্রাম, তারিখ (DD/MM/YYYY) এবং ক্ষतिগ्रस्त এলাকা (যেমন: 2 এकর).",
         "ask_photo": "ধন্যবাদ। অনুগ্রহ করে ক্ষতির 1-3টি ছবি আপলোড করুন।",
         "ready": "আপনার ক্লেইম প্রস্তুত। ক্লেইম ID: {claim_id}. অপারেটর PDF তৈরি করবেন।",
         "details_saved_need_photo": "বিবরণ সংরক্ষিত হয়েছে। অনুগ্রহ করে ক্ষতির 1-3টি ছবি আপলোড করুন।",
@@ -92,7 +97,8 @@ REPLIES: dict[str, dict[str, str]] = {
         "ask_damage": "पिकाला काय नुकसान झाले? (उदा: पाऊस, दुष्काळ, कीडे, आग)",
         "ask_village": "तुमच्या गावाचे नाव काय आहे?",
         "ask_date": "नुकसान केव्हा झाले? तारीख सांगा (DD/MM/YYYY).",
-        "need_all": "कृपया सर्व माहिती पाठवा: पीक, नुकसानाचा प्रकार, गाव आणि तारीख (DD/MM/YYYY).",
+        "ask_area": "किती क्षेत्र ఫాಲೋ जाले? (उदा: 2 एकर, 1.5 हेक्टर)",
+        "need_all": "कृपया सर्व माहिती पाठवा: पीक, नुकसानाचा प्रकार, गाव, तारीख (DD/MM/YYYY) आणि बाधित क्षेत्र (उदा: 2 एकर).",
         "ask_photo": "धन्यवाद. कृपया नुकसानाचे 1-3 फोटो अपलोड करा.",
         "ready": "तुमचा क्लेम तयार आहे. क्लेम ID: {claim_id}. ऑपरेटर PDF तयार करेल.",
         "details_saved_need_photo": "तपशील जतन केले. कृपया नुकसानाचे 1-3 फोटो अपलोड करा.",
@@ -276,12 +282,14 @@ def _apply_extraction(claim: Claim, extraction: dict[str, Any]) -> None:
     existing = {
         "crop": claim.crop or "", "damage": claim.damage_type or "",
         "village": claim.village or "", "date": claim.incident_date or "",
+        "area": claim.area_affected or "",
     }
     merged = merge_extraction(existing, extraction)
     claim.crop = merged["crop"] or None
     claim.damage_type = merged["damage"] or None
     claim.village = merged["village"] or None
     claim.incident_date = merged["date"] or None
+    claim.area_affected = merged["area"] or None
     claim.missing_fields = merged["missing"]
     claim.confidence = float(merged["confidence"])
     if claim.status == ClaimStatus.NEW:
@@ -305,7 +313,7 @@ def _next_reply(session: Any, claim: Claim, language: str = "hi") -> list[str]:
     if missing:
         return [texts["need_all"]]
 
-    if photos < 1:
+    if photos < 3:
         if claim.status != ClaimStatus.READY:
             claim.status = ClaimStatus.COLLECTING
         return [texts["ask_photo"]]
@@ -326,6 +334,7 @@ def _question_for(field: str, language: str = "hi") -> str:
         "damage": "ask_damage",
         "village": "ask_village",
         "date": "ask_date",
+        "area": "ask_area",
     }.get(field, "need_all")
     return texts[key]
 
@@ -360,4 +369,4 @@ def _safe_send(phone: str, text: str) -> None:
 
 def _empty_extraction() -> dict[str, Any]:
     """Return an empty extraction result."""
-    return {"crop": "", "damage": "", "village": "", "date": "", "missing": list(REQUIRED_FIELDS), "confidence": 0.0}
+    return {"crop": "", "damage": "", "village": "", "date": "", "area": "", "missing": list(REQUIRED_FIELDS), "confidence": 0.0}

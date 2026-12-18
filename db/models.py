@@ -76,11 +76,17 @@ class Claim(Base):
     damage_type: Mapped[str | None] = mapped_column(String(64), nullable=True)
     village: Mapped[str | None] = mapped_column(String(128), nullable=True)
     incident_date: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    area_affected: Mapped[str | None] = mapped_column(String(32), nullable=True)
 
     confidence: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
     missing_fields: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
     followup_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     pdf_path: Mapped[str | None] = mapped_column(String(512), nullable=True)
+
+    # R2 evidence/verification
+    weather_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    verification_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    duplicate_claim_ids: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
 
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
@@ -168,6 +174,17 @@ class Media(Base):
     whatsapp_media_id: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
     file_path: Mapped[str] = mapped_column(String(512), nullable=False)
     mime_type: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    # R2 evidence metadata
+    sha256: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    ahash: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    exif_captured_at: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    gps_lat: Mapped[float | None] = mapped_column(Float, nullable=True)
+    gps_lon: Mapped[float | None] = mapped_column(Float, nullable=True)
+    damage_label: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    damage_confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
+    damage_reason: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    is_duplicate: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    duplicate_of_media_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
 
     claim: Mapped["Claim"] = relationship(back_populates="media")

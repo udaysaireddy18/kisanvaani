@@ -119,12 +119,29 @@ function toggleVoice() {
   }
 }
 
-function addMsg(role, text) {
+const TTS_LOCALES = { hi: "hi-IN", en: "en-IN", te: "te-IN", ta: "ta-IN", bn: "bn-IN", mr: "mr-IN" };
+
+function speakText(text) {
+  // Read important bot questions/replies aloud in the farmer's selected language.
+  if (!text || !("speechSynthesis" in window)) return;
+  try {
+    window.speechSynthesis.cancel();
+    const utter = new SpeechSynthesisUtterance(text);
+    utter.lang = TTS_LOCALES[currentLanguage()] || "hi-IN";
+    utter.rate = 0.95;
+    window.speechSynthesis.speak(utter);
+  } catch (e) {
+    // Voice output is best-effort; text remains visible.
+  }
+}
+
+function addMsg(role, text, speak = false) {
   const div = document.createElement("div");
   div.className = `msg ${role}`;
   div.textContent = text;
   chat.appendChild(div);
   chat.scrollTop = chat.scrollHeight;
+  if (role === "bot" && speak) speakText(text);
 }
 
 async function api(path, opts = {}) {
@@ -143,11 +160,13 @@ function renderClaim(claim) {
     pdfArea.innerHTML = "";
     renderReview(null);
     renderTimeline(null);
+    renderVerification(null);
     return;
   }
   claimId = claim.id;
   renderReview(claim);
   renderTimeline(claim);
+  renderVerification(claim);
   const fields = [
     [t("field.claimId"), claim.id],
     [t("field.status"), displayStatus(claim.status)],
@@ -156,6 +175,7 @@ function renderClaim(claim) {
     [t("field.damage"), claim.damage_type || "-"],
     [t("field.village"), claim.village || "-"],
     [t("field.incidentDate"), claim.incident_date || "-"],
+    [t("field.area"), claim.area_affected || "-"],
     [t("field.missing"), (claim.missing_fields || []).join(", ") || t("value.none")],
     [t("field.photos"), String(claim.photo_count ?? 0)],
     [t("field.confidence"), String(claim.confidence ?? 0)],
@@ -166,12 +186,57 @@ function renderClaim(claim) {
     const pdfBtn = claim.status === "PDF_GENERATED"
       ? `<a class="btn primary" href="/api/claims/${escapeHtml(claim.id)}/pdf" target="_blank">${escapeHtml(t("claim.downloadPdf"))}</a>`
       : `<button class="btn primary" id="genPdfBtn">${escapeHtml(t("claim.generatePdf"))}</button>`;
-    pdfArea.innerHTML = pdfBtn;
+    const verifyBtn = `<button class="btn" id="verifyBtn">Verify Evidence (R2)</button>`;
+    pdfArea.innerHTML = verifyBtn + pdfBtn;
     const gen = $("genPdfBtn");
     if (gen) gen.onclick = generatePdf;
+    const v = $("verifyBtn");
+    if (v) v.onclick = runVerification;
   } else {
-    pdfArea.innerHTML = `<span class="muted">${escapeHtml(t("claim.pdfHint"))}</span>`;
+    pdfArea.innerHTML = `<span class="muted">${escapeHtml(t("claim.pdfHint"))} Need 3 geo-tagged photos.</span> <button class="btn" id="verifyBtn">Verify Evidence (R2)</button>`;
+    const v = $("verifyBtn");
+    if (v) v.onclick = runVerification;
   }
+}
+
+function renderVerification(claim) {
+  const el = $("verificationArea");
+  if (!el) return;
+  if (!claim) { el.innerHTML = ""; return; }
+  const v = claim.verification || {};
+  const w = v.weather || claim.weather || {};
+  const photos = claim.photos || [];
+  const dupClaims = (claim.duplicate_claim_ids || []).join(", ") || "None";
+  const weatherLine = w.ok ? `${w.summary || ""} (source: ${w.source || "open-meteo"}, location: ${w.location_name || ""}/${w.location_source || ""})` : (w.error ? `Unavailable: ${w.error}` : "Not checked yet (needs incident date + GPS/geocoded village).");
+  const rows = [
+    ["Photos uploaded", `${v.photo_count ?? photos.length} (min 3 required: ${v.has_min_3_photos ? "yes" : "no"})`],
+    ["Geo-tagged photos", `${v.geo_tagged_count ?? photos.filter(p=>p.has_gps).length}/${photos.length}`],
+    ["Timestamped photos", `${v.timestamped_count ?? photos.filter(p=>p.captured_at).length}/${photos.length}`],
+    ["Photo damage classification", (v.damage_labels && v.damage_labels.length ? v.damage_labels.join(", ") : (photos.map(p=>p.damage_label).filter(Boolean).join(", ") || "not classified"))],
+    ["Weather check (claimed date)", weatherLine],
+    ["Weather signals", (v.weather_signal || (w.signals||[]).join(", ") || "none")],
+    ["Duplicate claims", dupClaims],
+  ];
+  const photoRows = photos.map((p,i)=>`<li>Photo ${i+1}: ${p.has_gps ? `GPS ${p.gps_lat}, ${p.gps_lon}` : "no GPS"}; time=${p.captured_at || "none"}; damage=${p.damage_label||"unknown"} (${p.damage_confidence ?? "-"})${p.is_duplicate?" [DUPLICATE]":""} <span class="muted">${escapeHtml(p.damage_reason||"")}</span></li>`).join("");
+  el.innerHTML = `
+    <div class="timeline">
+      <div class="row" style="margin-bottom:8px;">
+        <h3>Evidence Verification (R2)</h3>
+        <span class="muted">Geo/time, damage AI, weather, duplicates</span>
+      </div>
+      <div class="kv">${rows.map(([k,val])=>`<div class="field"><div class="k">${escapeHtml(k)}</div><div class="v">${escapeHtml(String(val))}</div></div>`).join("")}</div>
+      ${photos.length ? `<ul style="margin:10px 0 0; padding-left:18px">${photoRows}</ul>` : `<p class="muted" style="margin-top:8px">No photos uploaded yet. Upload at least 3 geo-tagged photos.</p>`}
+    </div>`;
+}
+
+async function runVerification() {
+  if (!claimId) return;
+  setStatus("Running evidence verification...");
+  try {
+    const data = await api(`/api/claims/${claimId}/verify`);
+    renderClaim(data.claim);
+    setStatus("Verification updated.");
+  } catch (e) { setStatus(e.message, true); }
 }
 
 function renderTimeline(claim) {
@@ -222,6 +287,7 @@ function renderReview(claim) {
         <label>${escapeHtml(t("review.damage"))}<input id="editDamage" type="text" maxlength="64" value="${escapeHtml(claim.damage_type || "")}" placeholder="${escapeHtml(t("review.ph.damage"))}"></label>
         <label>${escapeHtml(t("review.village"))}<input id="editVillage" type="text" maxlength="128" value="${escapeHtml(claim.village || "")}" placeholder="${escapeHtml(t("review.ph.village"))}"></label>
         <label>${escapeHtml(t("review.date"))}<input id="editDate" type="text" maxlength="32" value="${escapeHtml(claim.incident_date || "")}" placeholder="${escapeHtml(t("review.ph.date"))}"></label>
+        <label>${escapeHtml(t("review.area"))}<input id="editArea" type="text" maxlength="32" value="${escapeHtml(claim.area_affected || "")}" placeholder="${escapeHtml(t("review.ph.area"))}"></label>
       </div>
       <div class="actions">
         <button id="saveDetailsBtn" class="btn primary">${escapeHtml(t("claim.saveDetails"))}</button>
@@ -238,13 +304,14 @@ async function saveDetails() {
     damage_type: $("editDamage").value.trim(),
     village: $("editVillage").value.trim(),
     incident_date: $("editDate").value.trim(),
+    area_affected: $("editArea") ? $("editArea").value.trim() : "",
     language: currentLanguage(),
   };
   if (btn) btn.disabled = true;
   setStatus(t("status.saving"));
   try {
     const data = await api(`/api/claims/${claimId}/details`, { method: "PUT", body: JSON.stringify(payload) });
-    (data.replies || []).forEach(r => addMsg("bot", r));
+    (data.replies || []).forEach(r => addMsg("bot", r, true));
     renderClaim(data.claim);
     await loadClaims();
     setStatus(t("status.detailsSaved"));
@@ -265,7 +332,7 @@ async function loadClaims() {
     const data = await api("/api/claims");
     const body = $("claimsBody");
     if (!data.claims.length) {
-      body.innerHTML = `<tr><td colspan="8" class="muted">${escapeHtml(t("claim.noClaims"))}</td></tr>`;
+      body.innerHTML = `<tr><td colspan="9" class="muted">${escapeHtml(t("claim.noClaims"))}</td></tr>`;
       return;
     }
     body.innerHTML = data.claims.map(c => {
@@ -275,6 +342,7 @@ async function loadClaims() {
         <td><a href="#" class="link" data-id="${id}">${id}</a></td>
         <td>${escapeHtml(c.farmer_phone)}</td><td>${escapeHtml(displayStatus(c.status))}</td><td>${escapeHtml(c.crop || "-")}</td>
         <td>${escapeHtml(c.damage_type || "-")}</td><td>${escapeHtml(c.village || "-")}</td><td>${escapeHtml(c.incident_date || "-")}</td>
+        <td>${escapeHtml(c.area_affected || "-")}</td>
         <td>${c.pdf_path ? `<a class="link" href="/api/claims/${id}/pdf" target="_blank">${escapeHtml(t("table.pdfLink"))}</a>` : "-"}</td>
       </tr>`;
     }).join("");
@@ -296,7 +364,7 @@ async function sendMessage() {
   addMsg("user", message);
   try {
     const data = await api("/api/web/messages", { method: "POST", body: JSON.stringify({ phone, message, claim_id: claimId, language: currentLanguage() }) });
-    (data.replies || []).forEach(r => addMsg("bot", r));
+    (data.replies || []).forEach(r => addMsg("bot", r, true));
     renderClaim(data.claim);
     $("message").value = "";
     await loadClaims();

@@ -69,15 +69,23 @@ def _draw_fields(c: canvas.Canvas, claim: Any, width: float, height: float) -> N
     c.drawString(20 * mm, y, "Claim Details")
     y -= 8 * mm
 
+    v = getattr(claim, "verification_json", None) or {}
+    weather = (v.get("weather") or {}) if isinstance(v, dict) else {}
+    weather_text = weather.get("summary") if weather.get("ok") else "not checked"
+    dup = ", ".join(getattr(claim, "duplicate_claim_ids", None) or []) or "none"
     rows = [
         ("Claim ID", getattr(claim, "id", "")),
-        ("Farmer Phone", getattr(claim, "farmer_phone", "")),
-        ("Crop", _display(getattr(claim, "crop", None))),
-        ("Damage Type", _display(getattr(claim, "damage_type", None))),
+        ("Farmer Phone (PMFBY Registered)", getattr(claim, "farmer_phone", "")),
+        ("Crop Name (Insured Crop)", _display(getattr(claim, "crop", None))),
+        ("Cause/Type of Loss", _display(getattr(claim, "damage_type", None))),
         ("Village/Location", _display(getattr(claim, "village", None))),
-        ("Incident Date", _display(getattr(claim, "incident_date", None))),
-        ("Status", _status(getattr(claim, "status", ""))),
-        ("Confidence", f"{float(getattr(claim, 'confidence', 0.0)):.2f}"),
+        ("Date of Loss Incident", _display(getattr(claim, "incident_date", None))),
+        ("Affected Area", _display(getattr(claim, "area_affected", None))),
+        ("Photos (geo/time verified)", f"{v.get('photo_count', 0)} total; GPS {v.get('geo_tagged_count',0)}; time {v.get('timestamped_count',0)}"),
+        ("Photo Damage Classification", ", ".join(v.get("damage_labels") or []) or "unknown"),
+        ("Weather Check (Open-Meteo)", weather_text),
+        ("Duplicate Claim Check", dup),
+        ("Claim Status", _status(getattr(claim, "status", ""))),
     ]
 
     c.setFont("Helvetica", 10)

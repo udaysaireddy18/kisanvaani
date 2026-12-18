@@ -39,10 +39,10 @@
         <div id="status" class="status"></div>
         <p class="muted" data-i18n="report.voiceHint">Voice input uses your browser's speech recognition (works in Chrome/Edge). Speak, review the text, then send.</p>
 
-        <label for="photo" data-i18n="report.photoLabel">Upload damage photos (optional, 1-3)</label>
+        <label for="photo" data-i18n="report.photoLabel">Upload damage photos (required: at least 3 geo-tagged photos)</label>
         <div id="photoDrop" class="photo-drop">
           <input id="photo" type="file" accept="image/*" multiple />
-          <p class="muted" data-i18n="report.photoHint">Choose photos or drag them here. JPG/PNG/WEBP, up to 10 MB each, minimum 480x360.</p>
+          <p class="muted" data-i18n="report.photoHint">Choose photos or drag them here. JPG/PNG/WEBP, up to 10 MB each, min 480x360. Use GPS-enabled camera photos for geo-tag/time verification.</p>
         </div>
         <div id="photoPreview" class="photo-preview"></div>
         <div id="photoQuality" class="photo-quality"></div>
@@ -65,6 +65,7 @@
       </div>
       <div id="reviewArea" class="review-area"></div>
       <div id="claim" class="claim"></div>
+      <div id="verificationArea" class="verification-area"></div>
       <div id="timelineArea" class="timeline-area"></div>
       <div id="pdfArea" class="pdf-area"></div>
     </section>
@@ -87,6 +88,7 @@
             <th data-i18n="table.damage">Damage</th>
             <th data-i18n="table.village">Village</th>
             <th data-i18n="table.date">Date</th>
+            <th data-i18n="table.area">Area</th>
             <th data-i18n="table.pdf">PDF</th>
           </tr></thead>
           <tbody id="claimsBody"><tr><td colspan="8" class="muted">Loading...</td></tr></tbody>

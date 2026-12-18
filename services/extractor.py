@@ -1,7 +1,7 @@
 """Rule-based claim field extraction for KisanVaani.
 
-Extracts crop, damage, village, and date from Hindi/English farmer messages.
-Returns: {"crop": "", "damage": "", "village": "", "date": "", "missing": [], "confidence": 0-1}
+Extracts crop, damage, village, date, and affected area from farmer messages.
+Returns: {"crop":"", "damage":"", "village":"", "date":"", "area":"", "missing":[], "confidence":0-1}
 """
 
 from __future__ import annotations
@@ -41,6 +41,9 @@ VILLAGE_CUES = (
 )
 
 
+REQUIRED_FIELDS = ["crop", "damage", "village", "date", "area"]
+
+
 def extract_fields(text: str) -> dict[str, Any]:
     """Extract claim fields from text using deterministic rules."""
     raw = (text or "").strip()
@@ -51,15 +54,17 @@ def extract_fields(text: str) -> dict[str, Any]:
     damage = _match_keyword(normalized, DAMAGE_KEYWORDS)
     village = _extract_village(raw, normalized)
     date = _extract_date(normalized)
+    area = _extract_area(normalized)
 
     fields = {
         "crop": crop or "",
         "damage": damage or "",
         "village": village or "",
         "date": date or "",
+        "area": area or "",
     }
-    missing = [k for k in ["crop", "damage", "village", "date"] if not fields[k]]
-    confidence = round((4 - len(missing)) / 4, 2)
+    missing = [k for k in REQUIRED_FIELDS if not fields[k]]
+    confidence = round((len(REQUIRED_FIELDS) - len(missing)) / len(REQUIRED_FIELDS), 2)
     result = {**fields, "missing": missing, "confidence": confidence}
     logger.info("Extraction result: %s", result)
     return result
@@ -124,6 +129,47 @@ def _extract_date(normalized: str) -> str | None:
     return None
 
 
+AREA_UNIT_PATTERNS = (
+    (r"(?:ekad|ekar|acre(?:s)?)", "acre"),
+    (r"(?:hectare(?:s)?|ha\b)", "hectare"),
+    (r"(?:bigha)", "bigha"),
+    (r"(?:guntha|gunta)", "guntha"),
+    (r"(?:cent(?:s)?)", "cent"),
+    # Hindi/Marathi script units
+    ("\u090f\u0915\u0921\u093c|\u090f\u0915\u095c|acre", "acre"),
+    ("\u0939\u0947\u0915\u094d\u091f\u0947\u092f\u0930|\u0939\u0947\u0915\u094d\u091f\u0930|hectare|ha", "hectare"),
+    ("\u092c\u0940\u0918\u093e|bigha", "bigha"),
+    ("\u0917\u0941\u0902\u0920\u093e|guntha", "guntha"),
+)
+
+
+def _extract_area(normalized: str) -> str | None:
+    """Extract affected crop area like '2 acre' / '1.5 hectare'."""
+    num = r"(\d+(?:[\.,]\d+)?)"
+    for pattern, unit in AREA_UNIT_PATTERNS:
+        m = re.search(rf"\b{num}\s*{pattern}\b", normalized, flags=re.IGNORECASE)
+        if m:
+            value = m.group(1).replace(",", ".")
+            if "." in value:
+                value = value.rstrip("0").rstrip(".")
+            return f"{value} {unit}"
+        m = re.search(rf"(?:{pattern})\s*(\d+(?:[\.,]\d+)?)\b", normalized, flags=re.IGNORECASE)
+        if m:
+            value = m.group(1).replace(",", ".")
+            if "." in value:
+                value = value.rstrip("0").rstrip(".")
+            return f"{value} {unit}"
+    return None
+
+
+def normalize_area(value: str) -> str | None:
+    """Normalize a user-supplied area string."""
+    text = " ".join((value or "").strip().lower().split())
+    if not text:
+        return None
+    return _extract_area(text) or ((value or "").strip()[:32] or None)
+
+
 def normalize_date(value: str) -> str | None:
     """Normalize a user-supplied date string to DD/MM/YYYY.
 
@@ -157,8 +203,9 @@ def merge_extraction(existing: dict[str, Any], incoming: dict[str, Any]) -> dict
         "damage": incoming.get("damage") or existing.get("damage") or "",
         "village": incoming.get("village") or existing.get("village") or "",
         "date": incoming.get("date") or existing.get("date") or "",
+        "area": incoming.get("area") or existing.get("area") or "",
     }
-    missing = [k for k in ["crop", "damage", "village", "date"] if not merged[k]]
+    missing = [k for k in REQUIRED_FIELDS if not merged[k]]
     merged["missing"] = missing
-    merged["confidence"] = round((4 - len(missing)) / 4, 2)
+    merged["confidence"] = round((len(REQUIRED_FIELDS) - len(missing)) / len(REQUIRED_FIELDS), 2)
     return merged

@@ -65,6 +65,7 @@ def whatsapp_only() -> str:
 
 
 @app.get("/webhook")
+@app.get("/webhook/")
 def verify_webhook() -> tuple[str | Response, int]:
     """Verify WhatsApp webhook subscription with Meta."""
     mode = request.args.get("hub.mode")
@@ -80,13 +81,23 @@ def verify_webhook() -> tuple[str | Response, int]:
 
 
 @app.post("/webhook")
+@app.post("/webhook/")
 def receive_webhook() -> tuple[dict, int]:
     """Receive WhatsApp webhook events, log them, and acknowledge receipt."""
-    payload = request.get_json(silent=True) or {}
+    payload = request.get_json(silent=True)
+    if payload is None:
+        # Meta sometimes sends form-encoded or malformed bodies; log raw for debug.
+        raw = request.get_data(as_text=True)
+        logger.warning("Webhook received non-JSON payload: %s", raw[:1000])
+        payload = {}
     logger.info("Incoming webhook payload: %s", payload)
 
-    for message, phone in iter_whatsapp_messages(payload):
-        handle_incoming_message(message, phone, payload)
+    try:
+        for message, phone in iter_whatsapp_messages(payload):
+            handle_incoming_message(message, phone, payload)
+    except Exception:
+        # Always return 200 to Meta to avoid retries storms; error is logged.
+        logger.exception("Error while handling webhook payload")
     return jsonify({"status": "received"}), 200
 
 
@@ -245,10 +256,19 @@ def iter_whatsapp_messages(payload: dict[str, Any]) -> list[tuple[dict[str, Any]
     for entry in payload.get("entry", []) or []:
         for change in entry.get("changes", []) or []:
             value = change.get("value", {}) or {}
+            contacts = value.get("contacts", []) or []
+            contact_wa = ""
+            if contacts:
+                contact_wa = str((contacts[0] or {}).get("wa_id") or "").strip()
             for message in value.get("messages", []) or []:
-                phone = str(message.get("from") or "").strip()
+                phone = str(message.get("from") or contact_wa or "").strip()
                 if phone:
                     results.append((message, phone))
+                else:
+                    logger.warning("Skipping webhook message without phone: %s", message)
+    if not results and payload:
+        # Helpful for debugging Meta test payloads / status updates.
+        logger.info("No inbound messages found in webhook payload keys=%s", list(payload.keys()))
     return results
 
 

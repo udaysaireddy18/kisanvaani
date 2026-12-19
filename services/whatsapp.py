@@ -144,7 +144,7 @@ def upload_media(file_path: str, mime_type: str = "audio/mpeg") -> str:
 
 def synthesize_tts_audio(text: str, language: str = "hi") -> str | None:
     """Generate a TTS mp3 file for a reply (best-effort). Returns file path or None."""
-    if not OPENAI_API_KEY or not text.strip():
+    if not OPENAI_API_KEY or not text.strip() or OPENAI_API_KEY.startswith("replace"):
         return None
     # Map app language to a voice instruction hint; OpenAI TTS auto-detects language well.
     voice = "alloy"

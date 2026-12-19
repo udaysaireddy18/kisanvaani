@@ -43,6 +43,10 @@ GOOGLE_APPLICATION_CREDENTIALS = _get_env("GOOGLE_APPLICATION_CREDENTIALS")
 # --- Database ---
 DATABASE_URL = _get_env("DATABASE_URL", f"sqlite:///{(BASE_DIR / 'db' / 'kisanvaani.db').as_posix()}")
 
+# --- Telegram Bot (free channel) ---
+TELEGRAM_BOT_TOKEN = _get_env("TELEGRAM_BOT_TOKEN")
+TELEGRAM_API_BASE_URL = _get_env("TELEGRAM_API_BASE_URL", "https://api.telegram.org")
+
 # --- Dashboard ---
 DASHBOARD_PASSWORD = _get_env("DASHBOARD_PASSWORD", "change-me")
 

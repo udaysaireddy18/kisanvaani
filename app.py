@@ -55,7 +55,13 @@ def health() -> tuple[dict, int]:
 @app.get("/")
 def home() -> str:
     """Render the public web demo page."""
-    return render_template("index.html")
+    return render_template("index.html", mode="demo")
+
+
+@app.get("/whatsapp")
+def whatsapp_only() -> str:
+    """Render WhatsApp-only bot demo page."""
+    return render_template("index.html", mode="whatsapp")
 
 
 @app.get("/webhook")

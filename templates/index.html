@@ -70,6 +70,7 @@
       <div id="pdfArea" class="pdf-area"></div>
     </section>
 
+    {% if mode != 'whatsapp' %}
     <section class="card">
       <div class="row">
         <div>
@@ -95,8 +96,13 @@
         </table>
       </div>
     </section>
+    {% endif %}
 
+    {% if mode != 'whatsapp' %}
     <footer class="footer muted" data-i18n="footer.text">Real bot endpoints: /webhook (WhatsApp Cloud API) and /telegram/webhook (Telegram Bot, free). This WhatsApp-style chat uses the same claim engine.</footer>
+    {% else %}
+    <footer class="footer muted">WhatsApp-only mode. Real endpoint: /webhook (WhatsApp Cloud API). Same KisanVaani claim engine.</footer>
+    {% endif %}
   </main>
   <script src="/static/js/i18n.js"></script>
   <script src="/static/js/app.js"></script>
